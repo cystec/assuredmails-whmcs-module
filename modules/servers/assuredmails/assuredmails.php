@@ -71,8 +71,9 @@ function assuredmails_MetaData(): array
         'ListAccountsUniqueIdentifierField' => 'username',
         'ListAccountsProductField' => 'configoption1',
         // The server's sign-in link under System Settings → Servers. Direct
-        // mode only; see assuredmails_AdminSingleSignOn().
-        'AdminSingleSignOnLabel' => 'Log in to DirectAdmin',
+        // mode only; see assuredmails_AdminSingleSignOn(). Neutral, because
+        // every reseller's WHMCS shows it too (owner, 2026-11-28).
+        'AdminSingleSignOnLabel' => 'Log in to the mail server',
     ];
 }
 
@@ -198,7 +199,6 @@ function assuredmails_CreateAccount(array $params): string
 
         $quota = Accounts::quota($params);
         $password = Accounts::password($params);
-        $email = trim((string) ($params['clientsdetails']['email'] ?? ''));
         $client = Client::fromParams($params);
 
         $username = null;
@@ -209,9 +209,13 @@ function assuredmails_CreateAccount(array $params): string
             $candidate = Accounts::username($params, fresh: $attempt > 0);
 
             try {
+                // No email, on purpose: the API then gives the account the
+                // reseller's own, so the mail server's own notices about it,
+                // which carry the vendor's name, reach the reseller and never
+                // their customer. The customer's address stays in WHMCS.
+                // Owner's call, 2026-11-28.
                 $client->post('/reseller/users', array_filter([
                     'username' => $candidate,
-                    'email' => $email,
                     'password' => $password,
                     'package' => $package,
                     'quota_mb' => $quota,
@@ -362,6 +366,8 @@ function assuredmails_UsageUpdate(array $params): string
             Capsule::table('tblhosting')
                 ->where('server', $params['serverid'])
                 ->where('username', (string) $account['username'])
+                // As in direct mode: only services that still have the account.
+                ->whereIn('domainstatus', ['Active', 'Suspended'])
                 ->update([
                     'diskusage' => (int) round((float) ($account['disk_used_mb'] ?? 0)),
                     // WHMCS reads 0 as unlimited.
@@ -375,6 +381,31 @@ function assuredmails_UsageUpdate(array $params): string
         return $e->getMessage();
     } catch (Throwable $e) {
         return 'Unexpected error: '.$e->getMessage();
+    }
+}
+
+/**
+ * Live usage for the customer's dashboard, read from the mail server now:
+ * storage and the counts the plan limits. Not a WHMCS hook — the storefront
+ * addon calls it for the service page, with the parameters WHMCS builds for
+ * every module call.
+ *
+ * Direct mode only: it reads the mail server with the server entry's own
+ * administrator login. A reseller's WHMCS has no dashboard of ours to show it
+ * in, and WHMCS's daily figure (UsageUpdate) already covers its client area.
+ *
+ * @return array{stats: list<array<string, mixed>>, error: ?string}
+ */
+function assuredmails_AccountStats(array $params): array
+{
+    if (! assuredmails_isDirect($params)) {
+        return ['stats' => [], 'error' => 'Live usage is only read from your own mail servers (direct mode).'];
+    }
+
+    try {
+        return Direct::fromParams($params)->accountStats();
+    } catch (Throwable $e) {
+        return ['stats' => [], 'error' => $e->getMessage()];
     }
 }
 

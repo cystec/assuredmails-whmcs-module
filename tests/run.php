@@ -174,18 +174,29 @@ check('two accounts for one domain get different names', function () {
 });
 
 check('never keeps a reserved name WHMCS generated, and never makes one', function () {
-    foreach (['admin', 'root', 'support', 'mailnull'] as $reserved) {
+    foreach (['admin', 'root', 'support', 'mailnull', 'chrony', 'wheel', 'users'] as $reserved) {
         $made = Accounts::username(['username' => $reserved, 'domain' => 'acme.com'], fresh: false);
         truthy($made !== $reserved, "kept the reserved \"{$reserved}\"");
         truthy(preg_match(Accounts::USERNAME, $made) === 1, "made \"{$made}\", which does not fit");
     }
+});
 
-    // A domain whose first label is a reserved name: the random tail must
-    // never complete it into one.
-    for ($i = 0; $i < 200; $i++) {
-        $made = Accounts::username(['domain' => 'mailnull.com'], fresh: true);
-        truthy(! in_array($made, Accounts::RESERVED, true), "made the reserved \"{$made}\"");
-    }
+check('passes over reserved names however they were made, without relying on chance', function () {
+    $offers = ['admin', 'mailnull', 'acmexy12'];
+
+    same('acmexy12', Accounts::unreserved(static function () use (&$offers): string {
+        return array_shift($offers);
+    }));
+});
+
+check('makes a fresh name only through that guarantee', function () {
+    // mailnull.com gives the stem "mailnu"; a tail of "ll" makes the
+    // reserved "mailnull", which must be passed over for the next, "12".
+    $tail = ['l', 'l', '1', '2'];
+
+    same('mailnu12', Accounts::username(['domain' => 'mailnull.com'], fresh: true, random: static function () use (&$tail): string {
+        return array_shift($tail);
+    }));
 });
 
 // --- passwords --------------------------------------------------------------
@@ -759,6 +770,24 @@ check("a reseller's client never signs, secret or not", function () {
 
 check('with the secret defined, the sign-in client is ready', function () {
     Client::forHandoff(HANDOFF_PARAMS)->requireHandoffSecret();
+});
+
+check("creates a reseller's customer without the client's email, so the mail server's notices reach the reseller", function () {
+    Wire::reset();
+    Wire::on('POST', '/email-hosting/reseller/users', [201, ['message' => 'Account created.', 'username' => 'acmecorp']]);
+
+    same('success', assuredmails_CreateAccount([
+        'serverhostname' => 'api.invalid', 'serverpassword' => 'hmk_abc123',
+        'serviceid' => 7, 'username' => 'acmecorp', 'password' => 'Service-password-1',
+        'domain' => 'acme.com', 'configoption1' => 'basic',
+        'clientsdetails' => ['email' => 'owner@acme.com'],
+    ]));
+
+    $created = Wire::requests('POST', '/email-hosting/reseller/users');
+    same(1, count($created));
+    same('acmecorp', $created[0]['body']['username'] ?? null);
+    same(false, array_key_exists('email', $created[0]['body']), 'sent an email');
+    truthy(! str_contains((string) $created[0]['raw'], 'owner@acme.com'), "the client's address went out");
 });
 
 // --- direct mode, end to end over the fake wire -----------------------------
@@ -1497,7 +1526,7 @@ check("a reseller's server entry is refused without a word sent, and so is one w
 });
 
 check('names the button for what it opens', function () {
-    same('Log in to DirectAdmin', assuredmails_MetaData()['AdminSingleSignOnLabel'] ?? null);
+    same('Log in to the mail server', assuredmails_MetaData()['AdminSingleSignOnLabel'] ?? null);
 });
 
 // --- certificate authorities ------------------------------------------------
@@ -1540,6 +1569,210 @@ check("the mail server's CA bundle is its own, and the API's is left to the API"
     servers();
     same(true, assuredmails_AdminSingleSignOn(SERVER)['success']);
     same(['mail.invalid' => ['/etc/ssl/mail-ca.pem']], caFiles());
+});
+
+// --- live usage for the dashboard, and the reseller's pool ------------------
+
+/** What CMD_API_SHOW_USER_USAGE answers for these names; anyone else gets HTTP 500, as on the real one. */
+function usageOf(array $byName): void
+{
+    Wire::on('GET', '/CMD_API_SHOW_USER_USAGE', static function (array $r) use ($byName): array {
+        $name = (string) ($r['query']['user'] ?? '');
+
+        return isset($byName[$name]) ? [200, $byName[$name]] : [500, 'error'];
+    });
+}
+
+/** The mail server's snapshot of every account, as CMD_API_ALL_USER_USAGE gives it. */
+function snapshot(array $users): void
+{
+    Wire::on('GET', '/CMD_API_ALL_USER_USAGE', [200, ['users' => $users]]);
+}
+
+/** One account's row in that snapshot: figures as strings, as the mail server writes them. */
+function snapshotRow(string $type, string $creator, float $usedMb, int $domains = 1): array
+{
+    return [
+        'type' => $type,
+        'creator' => $creator,
+        'quota' => ['usage' => (string) $usedMb, 'limit' => 'unlimited'],
+        'vdomains' => ['usage' => (string) $domains, 'limit' => 'unlimited'],
+    ];
+}
+
+/** A reseller-plan service on the direct-mode server entry. */
+function resellerService(): array
+{
+    return ['username' => 'resone', 'domain' => 'resone.com', 'configoption1' => 'resell'] + SERVICE;
+}
+
+/** Whether anything was written to the mail server. */
+function nothingWritten(string $what): void
+{
+    same([], array_values(array_filter(Wire::$sent, static fn (array $r) => $r['method'] === 'POST')), "{$what}: written");
+}
+
+check('live usage for an email account: storage in MB, and the counts its plan limits', function () {
+    servers(['custone' => account() + ['quota' => '10240', 'vdomains' => 'unlimited', 'nemails' => '25', 'nemailf' => 'unlimited']]);
+    usageOf(['custone' => ['quota' => '512.5', 'vdomains' => '3', 'nemails' => '7', 'nemailf' => '2']]);
+
+    $out = assuredmails_AccountStats(SERVICE);
+
+    same(null, $out['error']);
+    same([
+        ['id' => 'disk_usage', 'label' => 'Storage', 'used' => 512.5, 'limit' => 10240, 'unit' => 'MB', 'percent' => null],
+        ['id' => 'domains', 'label' => 'Domains', 'used' => 3, 'limit' => null, 'unit' => '', 'percent' => null],
+        ['id' => 'mailboxes', 'label' => 'Mailboxes', 'used' => 7, 'limit' => 25, 'unit' => '', 'percent' => null],
+        // Not `forwarders`, which the dashboard hides.
+        ['id' => 'mail_forwarders', 'label' => 'Forwarders', 'used' => 2, 'limit' => null, 'unit' => '', 'percent' => null],
+    ], $out['stats']);
+    nothingWritten('email account');
+});
+
+check("a reseller's live usage is the whole pool: its own mail and every customer's", function () {
+    servers([
+        'resone' => account('resone.com', 'reseller') + ['quota' => '153600', 'vdomains' => 'unlimited'],
+        'restwo' => account('restwo.com', 'reseller'),
+    ]);
+    usageOf(['resone' => ['quota' => '100.25', 'vdomains' => '1']]);
+    snapshot([
+        // The reseller's own row is its own mail only; the live figure above is used instead.
+        'resone' => snapshotRow('reseller', 'admin', 100.25),
+        'cust1' => snapshotRow('user', 'resone', 2048.0, 2),
+        'cust2' => snapshotRow('user', 'resone', 1024.5, 1),
+        // Another reseller's customer, and the administrator's own: neither is in this pool.
+        'other' => snapshotRow('user', 'restwo', 9999.0, 5),
+        'custone' => snapshotRow('user', 'admin', 777.0, 1),
+    ]);
+
+    $out = assuredmails_AccountStats(resellerService());
+
+    same(null, $out['error']);
+    same([
+        ['id' => 'disk_usage', 'label' => 'Storage pool', 'used' => 3172.75, 'limit' => 153600, 'unit' => 'MB', 'percent' => null],
+        ['id' => 'customer_accounts', 'label' => 'Customer accounts', 'used' => 2, 'limit' => null, 'unit' => '', 'percent' => null],
+        ['id' => 'domains', 'label' => 'Domains', 'used' => 4, 'limit' => null, 'unit' => '', 'percent' => null],
+    ], $out['stats']);
+    nothingWritten('reseller');
+});
+
+check('live usage shows nothing for an account the service could not sign in to', function () {
+    foreach ([
+        'a reseller under an email-account product' => account('acme.com', 'reseller'),
+        "another login's account" => account('acme.com', 'user', 'someone'),
+    ] as $what => $record) {
+        servers(['custone' => $record]);
+        usageOf(['custone' => ['quota' => '1', 'vdomains' => '1', 'nemails' => '1', 'nemailf' => '1']]);
+
+        $out = assuredmails_AccountStats(SERVICE);
+
+        same([], $out['stats'], $what);
+        truthy(is_string($out['error']) && $out['error'] !== '', "{$what}: no reason given");
+        same([], Wire::requests('GET', '/CMD_API_SHOW_USER_USAGE'), "{$what}: usage read anyway");
+    }
+
+    servers(['resone' => account('resone.com', 'reseller'), 'custone' => account('acme.com', 'user', 'resone')]);
+    $out = assuredmails_AccountStats(SERVICE);
+
+    same([], $out['stats'], "a reseller's customer");
+    truthy(str_contains((string) $out['error'], 'belongs to the reseller'), "a reseller's customer: ".$out['error']);
+});
+
+check('live usage only for a service that still has its account: Active or Suspended', function () {
+    foreach (['Terminated', 'Cancelled', 'Pending', 'Fraud', 'Completed', ''] as $status) {
+        servers(['custone' => account()]);
+        usageOf(['custone' => ['quota' => '1', 'vdomains' => '1', 'nemails' => '1', 'nemailf' => '1']]);
+
+        $out = assuredmails_AccountStats(['status' => $status] + SERVICE);
+
+        same([], $out['stats'], "status '{$status}'");
+        // Not a word to the mail server: the name may be somebody else's by now.
+        same([], Wire::$sent, "status '{$status}': sent");
+    }
+
+    servers(['custone' => account()]);
+    usageOf(['custone' => ['quota' => '1', 'vdomains' => '1', 'nemails' => '1', 'nemailf' => '1']]);
+    same(4, count(assuredmails_AccountStats(['status' => 'Suspended'] + SERVICE)['stats']), 'a suspended service');
+});
+
+check('live usage keeps inside the dashboard\'s wait: each read at most 5 s, and other actions keep 30 s', function () {
+    servers(['custone' => account() + ['quota' => '10240']]);
+    usageOf(['custone' => ['quota' => '1', 'vdomains' => '1', 'nemails' => '1', 'nemailf' => '1']]);
+
+    same(4, count(assuredmails_AccountStats(SERVICE)['stats']));
+
+    $reads = array_values(array_filter(Wire::$sent, static fn (array $r) => $r['method'] === 'GET'));
+    truthy($reads !== [], 'nothing read');
+    foreach ($reads as $r) {
+        truthy(is_int($r['timeout']) && $r['timeout'] >= 1 && $r['timeout'] <= \AssuredMails\Whmcs\Direct::STATS_READ_SECONDS, "{$r['path']} waits {$r['timeout']} s");
+    }
+
+    // The admin service page is not the dashboard: its reads keep the mail server's own 30 s.
+    servers(['custone' => account() + ['quota' => '10240']]);
+    usageOf(['custone' => ['quota' => '1', 'nemails' => '1', 'nemailf' => '1']]);
+    assuredmails_AdminServicesTabFields(SERVICE);
+    same([30], array_values(array_unique(array_column(Wire::requests('GET', '/CMD_API_SHOW_USER_USAGE'), 'timeout'))));
+});
+
+check('a spent budget sends nothing at all, and says the mail server did not answer in time', function () {
+    servers();
+    $da = DirectAdmin::fromParams(SERVER)->withBudget(5, 0);
+
+    throws(fn () => $da->read('CMD_API_SHOW_RESELLERS'), 'did not answer in time');
+    same([], Wire::$sent, 'sent');
+    // A budget is the copy's own: the original keeps its 30 s.
+    DirectAdmin::fromParams(SERVER)->read('CMD_API_SHOW_RESELLERS');
+    same([30], array_column(Wire::$sent, 'timeout'));
+});
+
+check('a mail server that cannot be read gives no stats and a reason, never an exception, and logs it', function () {
+    servers(['custone' => account()]);
+    // The module's reads are allowed 30 s each.
+    Wire::on('GET', '/CMD_API_SHOW_USER_USAGE', 'Operation timed out after 30001 milliseconds');
+
+    $out = assuredmails_AccountStats(SERVICE);
+
+    same([], $out['stats']);
+    truthy(str_contains((string) $out['error'], 'Could not reach the mail server'), 'reason: '.$out['error']);
+    truthy(str_contains(logged(), 'AccountStats'), 'nothing in the module log');
+});
+
+check('live usage needs an account, and is never read through a reseller\'s API key', function () {
+    servers();
+    same(['stats' => [], 'error' => 'This service has no email account yet.'], assuredmails_AccountStats(['username' => ''] + SERVICE));
+    same([], assuredmails_AccountStats(['serverpassword' => 'hmk_abc123'] + SERVICE)['stats']);
+    same([], Wire::$sent, 'sent');
+});
+
+check("WHMCS's daily figure for a reseller is the whole pool, and its customers are not listed as ours", function () {
+    servers(['resone' => account('resone.com', 'reseller'), 'custone' => account()]);
+    snapshot([
+        'resone' => snapshotRow('reseller', 'admin', 100.0),
+        'cust1' => snapshotRow('user', 'resone', 2048.0),
+        'custone' => snapshotRow('user', 'admin', 50.0),
+    ]);
+
+    $direct = \AssuredMails\Whmcs\Direct::fromParams(SERVICE);
+    $accounts = (new ReflectionMethod($direct, 'accounts'))->invoke($direct);
+
+    same(['resone' => 2148.0, 'custone' => 50.0], array_column($accounts, 'disk_used_mb', 'username'));
+});
+
+check("the admin service page shows a reseller's whole pool and its customers, and an email account as before", function () {
+    servers(['resone' => account('resone.com', 'reseller') + ['quota' => '153600'], 'custone' => account() + ['quota' => '10240']]);
+    usageOf(['resone' => ['quota' => '1024', 'nemails' => '1', 'nemailf' => '0'], 'custone' => ['quota' => '2048', 'nemails' => '3', 'nemailf' => '1']]);
+    snapshot(['cust1' => snapshotRow('user', 'resone', 1024.0), 'cust2' => snapshotRow('user', 'resone', 1024.0)]);
+
+    $reseller = assuredmails_AdminServicesTabFields(resellerService());
+
+    same('Reseller account', $reseller['Account type']);
+    same('3 GB of 150 GB', $reseller['Storage']);
+    same('2', $reseller['Customer accounts']);
+
+    $email = assuredmails_AdminServicesTabFields(SERVICE);
+
+    same('2 GB of 10 GB', $email['Storage']);
+    truthy(! isset($email['Customer accounts']), 'an email account given customers');
 });
 
 // ----------------------------------------------------------------------------

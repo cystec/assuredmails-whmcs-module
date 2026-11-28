@@ -57,7 +57,7 @@ where each order lands, as you would for any other module.
 
 | WHMCS action | effect |
 |---|---|
-| Create | Creates the account on the product's package, with the client's email as its contact. The username WHMCS generated is kept if it suits the mail server; otherwise one is made. If a name is already taken anywhere on the network, another is tried. Whatever was used is written back to the service. |
+| Create | Creates the account on the product's package, with your own email as its contact, so the mail server's own notices about the account reach you rather than your customer. The username WHMCS generated is kept if it suits the mail server; otherwise one is made. If a name is already taken anywhere on the network, another is tried. Whatever was used is written back to the service. |
 | Suspend / Unsuspend | Suspends or restores sign-in. Mail is kept while suspended. |
 | Terminate | Deletes the account **and all of its mail**. |
 | Change Password | Sets the account's password to the service's. |

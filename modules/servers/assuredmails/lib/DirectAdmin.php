@@ -39,12 +39,32 @@ final class DirectAdmin
      */
     public const LOGIN_URL_SECONDS = 300;
 
+    /** The longest one read may wait, unless a budget says less (withBudget()). */
+    private int $readSeconds = 30;
+
+    /** When the reads of a budget must be done by, as a Unix time; null for no budget. */
+    private ?float $deadline = null;
+
     private function __construct(
         private readonly string $base,
         private readonly string $admin,
         private readonly string $password,
         private readonly ?string $caBundle,
     ) {
+    }
+
+    /**
+     * A copy whose reads each wait at most $perRead seconds and stop once
+     * $total seconds have passed, for a caller that stops waiting itself.
+     * Writes keep their own timeouts: a write cut off can still be carried out.
+     */
+    public function withBudget(int $perRead, int $total): self
+    {
+        $copy = clone $this;
+        $copy->readSeconds = max(1, $perRead);
+        $copy->deadline = microtime(true) + max(0, $total);
+
+        return $copy;
     }
 
     /**
@@ -112,7 +132,7 @@ final class DirectAdmin
     public function read(string $command, array $query = []): array
     {
         [$status, $raw] = $this->send(
-            'GET', '/'.$command.'?'.http_build_query($query + ['json' => 'yes']), null, $this->admin, 30, $command,
+            'GET', '/'.$command.'?'.http_build_query($query + ['json' => 'yes']), null, $this->admin, $this->readTimeout(), $command,
         );
 
         $this->assertStatus($status, $command);
@@ -332,6 +352,27 @@ final class DirectAdmin
         }
 
         return [$status, (string) $raw];
+    }
+
+    /**
+     * How long the next read may wait: the per-read limit, or less when a
+     * budget is nearly spent. A spent budget sends nothing at all.
+     *
+     * @throws ApiException when the budget has run out
+     */
+    private function readTimeout(): int
+    {
+        if ($this->deadline === null) {
+            return $this->readSeconds;
+        }
+
+        $left = (int) floor($this->deadline - microtime(true));
+
+        if ($left < 1) {
+            throw ApiException::transport('The mail server did not answer in time.');
+        }
+
+        return min($this->readSeconds, $left);
     }
 
     private function assertStatus(int $status, string $command): void

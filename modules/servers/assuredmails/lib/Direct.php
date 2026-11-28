@@ -55,6 +55,12 @@ final class Direct
      */
     private const LONGEST_KEY_SECONDS = 86400 + 300;
 
+    /** The longest one mail-server read may wait for the dashboard's live usage. */
+    public const STATS_READ_SECONDS = 5;
+
+    /** All of live usage's reads together: inside the dashboard's own 20 s wait. */
+    public const STATS_TOTAL_SECONDS = 18;
+
     private function __construct(
         private readonly array $params,
         private readonly DirectAdmin $da,
@@ -390,6 +396,9 @@ final class Direct
     /**
      * Storage for every service on this server, from one request.
      *
+     * A reseller's figure is the whole pool it sells from: its own mail and
+     * every customer's, which the mail server reports apart (see pools()).
+     *
      * Figures can trail a change made in the last few minutes: the mail
      * server answers from a snapshot it refreshes on its own schedule (seen
      * on astra: a quota changed seconds earlier still read the old figure).
@@ -401,6 +410,9 @@ final class Direct
             Capsule::table('tblhosting')
                 ->where('server', $this->params['serverid'])
                 ->where('username', $account['username'])
+                // Only services that still have the account: a terminated
+                // one's name can belong to somebody's new account later.
+                ->whereIn('domainstatus', ['Active', 'Suspended'])
                 ->update([
                     'diskusage' => (int) round($account['disk_used_mb']),
                     // WHMCS reads 0 as unlimited.
@@ -447,6 +459,8 @@ final class Direct
         try {
             $config = $this->account($username);
             $usage = $this->da->read('CMD_API_SHOW_USER_USAGE', ['user' => $username]);
+            $reseller = ($config['usertype'] ?? '') === 'reseller';
+            $pool = $reseller ? $this->poolOf($username) : null;
         } catch (ApiException $e) {
             // Never break the service page: the administrator still needs
             // everything else on it.
@@ -454,19 +468,111 @@ final class Direct
         }
 
         $limit = Accounts::limit($config['quota'] ?? null);
-        $used = (int) round((float) ($usage['quota'] ?? 0));
+        $used = (int) round((float) ($usage['quota'] ?? 0) + ($pool['used_mb'] ?? 0.0));
 
         return [
-            'Account type' => ($config['usertype'] ?? '') === 'reseller' ? 'Reseller account' : 'Email account',
+            'Account type' => $reseller ? 'Reseller account' : 'Email account',
             'Package on mail server' => htmlspecialchars((string) ($config['package'] ?? '—')),
             'Domain' => htmlspecialchars((string) ($config['domain'] ?? '—')),
+            // A reseller's is the pool: its own mail and its customers'.
             'Storage' => htmlspecialchars(Accounts::size($used).($limit === null ? ' of unlimited' : ' of '.Accounts::size($limit))),
+        ] + ($reseller ? ['Customer accounts' => (string) $pool['accounts']] : []) + [
             'Mailboxes' => (string) (int) ($usage['nemails'] ?? 0),
             'Forwarders' => (string) (int) ($usage['nemailf'] ?? 0),
             'Mail server status' => ($config['suspended'] ?? 'no') === 'yes'
                 ? '<span class="label label-danger">Suspended</span>'
                 : '<span class="label label-success">Active</span>',
         ];
+    }
+
+    /**
+     * Live usage for the customer's own dashboard: storage, and the counts
+     * the plan limits, read from the mail server now.
+     *
+     * Behind the same account guards as one-click sign-in: an account of the
+     * kind this product sells, made by this login. The figures are shown to
+     * the service's client, and a wrong username on a service must not show
+     * them somebody else's. Only for an Active or Suspended service, which
+     * still has its account: names come from the domain, so a terminated
+     * service's can belong to somebody's new account later. Suspended still
+     * shows — the account is the client's, only paused — where sign-in does
+     * not. Nothing here changes the account.
+     *
+     * A failure comes back as `error` with no stats, never as an exception,
+     * so the dashboard falls back to WHMCS's daily figure; the reason is in
+     * the module log. A null limit is unlimited.
+     *
+     * Read within a budget: the dashboard stops waiting after 20 s, and with
+     * the mail server's own 30 s per read, five or six reads would keep
+     * WHMCS (and the mail server) busy for minutes after nobody is waiting.
+     * So each read here waits at most STATS_READ_SECONDS, and all of them
+     * STATS_TOTAL_SECONDS.
+     *
+     * @return array{stats: list<array{id: string, label: string, used: float|int, limit: ?int, unit: string, percent: null}>, error: ?string}
+     */
+    public function accountStats(): array
+    {
+        $username = trim((string) ($this->params['username'] ?? ''));
+
+        if ($username === '') {
+            return ['stats' => [], 'error' => 'This service has no email account yet.'];
+        }
+
+        $status = trim((string) ($this->params['status'] ?? ''));
+
+        if (strcasecmp($status, 'Active') !== 0 && strcasecmp($status, 'Suspended') !== 0) {
+            return ['stats' => [], 'error' => 'This service is not active, so there is no live usage to show.'];
+        }
+
+        return (new self($this->params, $this->da->withBudget(self::STATS_READ_SECONDS, self::STATS_TOTAL_SECONDS)))
+            ->readStats($username);
+    }
+
+    /** accountStats(), on a mail server whose reads are within its budget. */
+    private function readStats(string $username): array
+    {
+        try {
+            $account = $this->account($username);
+            $kind = $this->productKind();
+            $this->refuseOtherKind($username, $account, $kind);
+
+            $usage = $this->da->read('CMD_API_SHOW_USER_USAGE', ['user' => $username]);
+
+            if ($kind === self::RESELLER) {
+                $pool = $this->poolOf($username);
+
+                return ['stats' => [
+                    self::stat('disk_usage', 'Storage pool', (float) ($usage['quota'] ?? 0) + $pool['used_mb'], Accounts::limit($account['quota'] ?? null), 'MB'),
+                    self::stat('customer_accounts', 'Customer accounts', $pool['accounts'], Accounts::limit($account['nusers'] ?? null)),
+                    self::stat('domains', 'Domains', (int) ($usage['vdomains'] ?? 0) + $pool['domains'], Accounts::limit($account['vdomains'] ?? null)),
+                ], 'error' => null];
+            }
+
+            return ['stats' => [
+                self::stat('disk_usage', 'Storage', (float) ($usage['quota'] ?? 0), Accounts::limit($account['quota'] ?? null), 'MB'),
+                self::stat('domains', 'Domains', (int) ($usage['vdomains'] ?? 0), Accounts::limit($account['vdomains'] ?? null)),
+                self::stat('mailboxes', 'Mailboxes', (int) ($usage['nemails'] ?? 0), Accounts::limit($account['nemails'] ?? null)),
+                // Not `forwarders`: the dashboard hides that id, which is
+                // cPanel's, for a row few hosting customers look at.
+                self::stat('mail_forwarders', 'Forwarders', (int) ($usage['nemailf'] ?? 0), Accounts::limit($account['nemailf'] ?? null)),
+            ], 'error' => null];
+        } catch (\Throwable $e) {
+            self::note('AccountStats', $username, $e);
+
+            return ['stats' => [], 'error' => $e instanceof ApiException ? $e->getMessage() : 'Unexpected error: '.$e->getMessage()];
+        }
+    }
+
+    /**
+     * One row of the dashboard's usage panel, in the shape the storefront
+     * addon passes on: sizes in MB, counts with no unit. The dashboard works
+     * out the percentage itself.
+     *
+     * @return array{id: string, label: string, used: float|int, limit: ?int, unit: string, percent: null}
+     */
+    private static function stat(string $id, string $label, float|int $used, ?int $limit, string $unit = ''): array
+    {
+        return ['id' => $id, 'label' => $label, 'used' => $used, 'limit' => $limit, 'unit' => $unit, 'percent' => null];
     }
 
     /**
@@ -950,6 +1056,7 @@ final class Direct
     {
         $resellers = array_map('strval', $this->da->read('CMD_API_SHOW_RESELLERS'));
         $all = $this->da->read('CMD_API_ALL_USER_USAGE');
+        $pools = self::pools($all);
 
         // Keyed by name, so an account is never listed twice.
         $out = [];
@@ -967,13 +1074,15 @@ final class Direct
             }
 
             $quota = is_array($row['quota'] ?? null) ? $row['quota'] : [];
+            // A reseller's pool: its own mail and its customers'.
+            $customers = in_array($name, $resellers, true) ? ($pools[$name]['used_mb'] ?? 0.0) : 0.0;
 
             $out[$name] = [
                 'username' => $name,
                 'package' => (string) ($row['package'] ?? ''),
                 // "No" here, "no" elsewhere.
                 'suspended' => strcasecmp((string) ($row['suspended'] ?? 'no'), 'yes') === 0,
-                'disk_used_mb' => (float) ($quota['usage'] ?? 0),
+                'disk_used_mb' => (float) ($quota['usage'] ?? 0) + $customers,
                 'disk_limit_mb' => Accounts::limit($quota['limit'] ?? null),
                 'domain' => (string) ($row['default'] ?? ''),
                 'ip' => (string) ($row['ip'] ?? ''),
@@ -993,8 +1102,8 @@ final class Direct
                 'username' => $name,
                 'package' => (string) ($config['package'] ?? ''),
                 'suspended' => strcasecmp((string) ($config['suspended'] ?? 'no'), 'yes') === 0,
-                // The reseller's own mail, against the plan they sell from.
-                'disk_used_mb' => (float) ($usage['quota'] ?? 0),
+                // The pool, against the plan they sell from.
+                'disk_used_mb' => (float) ($usage['quota'] ?? 0) + ($pools[$name]['used_mb'] ?? 0.0),
                 'disk_limit_mb' => Accounts::limit($config['quota'] ?? null),
                 'domain' => (string) ($config['domain'] ?? ''),
                 'ip' => (string) ($config['ip'] ?? ''),
@@ -1003,6 +1112,50 @@ final class Direct
         }
 
         return array_values($out);
+    }
+
+    /** What one reseller's customers use between them; see pools(). */
+    private function poolOf(string $reseller): array
+    {
+        return self::pools($this->da->read('CMD_API_ALL_USER_USAGE'))[$reseller]
+            ?? ['used_mb' => 0.0, 'accounts' => 0, 'domains' => 0];
+    }
+
+    /**
+     * What each reseller's customers use between them, from the mail
+     * server's snapshot of every account: one request however many there are.
+     *
+     * The reseller's own figure is not in it. The mail server counts each
+     * account's own files only (measured on lu-shared01, 2026-09-29: 17,449 MB
+     * for the reseller against 59,562 MB across its ten customers), so the
+     * pool a reseller sells from is its own usage plus this.
+     *
+     * Keyed by creator, so it also holds the administrators' customers; only
+     * a reseller's name is ever looked up.
+     *
+     * @param  array<mixed>  $all  CMD_API_ALL_USER_USAGE's answer
+     * @return array<string, array{used_mb: float, accounts: int, domains: int}>
+     */
+    private static function pools(array $all): array
+    {
+        $pools = [];
+
+        foreach ((array) ($all['users'] ?? []) as $row) {
+            if (! is_array($row) || ($row['type'] ?? '') !== 'user' || (string) ($row['creator'] ?? '') === '') {
+                continue;
+            }
+
+            $creator = (string) $row['creator'];
+            $quota = is_array($row['quota'] ?? null) ? $row['quota'] : [];
+            $domains = is_array($row['vdomains'] ?? null) ? $row['vdomains'] : [];
+
+            $pools[$creator] ??= ['used_mb' => 0.0, 'accounts' => 0, 'domains' => 0];
+            $pools[$creator]['used_mb'] += (float) ($quota['usage'] ?? 0);
+            $pools[$creator]['accounts']++;
+            $pools[$creator]['domains'] += (int) ($domains['usage'] ?? 0);
+        }
+
+        return $pools;
     }
 
     /**

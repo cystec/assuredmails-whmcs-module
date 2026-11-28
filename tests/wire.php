@@ -104,6 +104,8 @@ final class Wire
             // Who the request signed in as; never the password.
             'as' => explode(':', (string) ($o[CURLOPT_USERPWD] ?? ''), 2)[0],
             'cainfo' => $o[CURLOPT_CAINFO] ?? null,
+            // How long the client would have waited for an answer.
+            'timeout' => $o[CURLOPT_TIMEOUT] ?? null,
             // As sent, so a signature can be checked over the exact bytes.
             'headers' => $o[CURLOPT_HTTPHEADER] ?? [],
             'raw' => $raw,

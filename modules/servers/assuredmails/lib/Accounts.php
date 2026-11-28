@@ -13,13 +13,12 @@ final class Accounts
     /**
      * What the mail server accepts as an account name.
      *
-     * Four to eight characters, a leading letter, letters and digits only.
-     * Narrower than the API's own `^[a-z0-9_]+$` up to 10 on purpose: the mail
-     * server's documented range is 4–8, its configured maximum varies by
-     * server, and a name that is merely legal on one node is no use once
-     * accounts move between them.
+     * Four to eight characters, a leading letter, letters and digits only:
+     * the mail server's documented range, and the same rule the AssuredMails
+     * API enforces. `\z` rather than `$`, which also matches before a final
+     * newline.
      */
-    public const USERNAME = '/^[a-z][a-z0-9]{3,7}$/';
+    public const USERNAME = '/^[a-z][a-z0-9]{3,7}\z/';
 
     /**
      * Names nobody may create: the mail server's own system accounts, and
@@ -34,6 +33,14 @@ final class Accounts
         'daemon', 'nobody', 'apache', 'nginx', 'httpd', 'webapps',
         'mysql', 'mariadb', 'postgres', 'named', 'sshd', 'systemd',
         'backup', 'proxy', 'news', 'uucp', 'games', 'sync', 'halt', 'shutdown',
+
+        // The rest of astra's own users and groups of 4 to 8 characters
+        // (getent passwd and group, 2026-11-28): the mail server refuses a
+        // name either already holds, with only "Cannot Create Account".
+        'access', 'audio', 'cdrom', 'chrony', 'clamscan', 'clock', 'dbus', 'dhcpcd',
+        'dialout', 'disk', 'floppy', 'input', 'kmem', 'lock', 'lsadm', 'polkitd',
+        'redis', 'render', 'rpcuser', 'saslauth', 'sssd', 'tape', 'tcpdump', 'unbound',
+        'users', 'utempter', 'utmp', 'video', 'wheel',
     ];
 
     private const ALPHANUMERIC = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -49,8 +56,11 @@ final class Accounts
      *
      * Always ends in random characters, so two orders for the same domain or
      * the same person do not collide.
+     *
+     * @param  (callable(): string)|null  $random  one character of that tail at a
+     *     time; for tests, so a reserved name can be made on purpose
      */
-    public static function username(array $params, bool $fresh): string
+    public static function username(array $params, bool $fresh, ?callable $random = null): string
     {
         $given = strtolower(trim((string) ($params['username'] ?? '')));
 
@@ -77,14 +87,32 @@ final class Accounts
 
         $base = substr($base, 0, 6);
 
-        // The random tail makes a reserved name all but impossible; this makes
-        // it impossible.
-        do {
+        $random ??= static fn (): string => self::ALPHANUMERIC[random_int(0, strlen(self::ALPHANUMERIC) - 1)];
+
+        return self::unreserved(static function () use ($base, $random): string {
             $name = $base;
 
             while (strlen($name) < 8) {
-                $name .= self::ALPHANUMERIC[random_int(0, strlen(self::ALPHANUMERIC) - 1)];
+                $name .= $random();
             }
+
+            return $name;
+        });
+    }
+
+    /**
+     * The first name $make offers that is not reserved.
+     *
+     * The random tail makes a reserved name all but impossible; this makes it
+     * impossible. Separate from username() so the guarantee can be tested
+     * without relying on chance.
+     *
+     * @param  callable(): string  $make
+     */
+    public static function unreserved(callable $make): string
+    {
+        do {
+            $name = $make();
         } while (in_array($name, self::RESERVED, true));
 
         return $name;
