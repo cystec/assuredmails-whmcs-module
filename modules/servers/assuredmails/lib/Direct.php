@@ -1126,9 +1126,9 @@ final class Direct
      * server's snapshot of every account: one request however many there are.
      *
      * The reseller's own figure is not in it. The mail server counts each
-     * account's own files only (measured on lu-shared01, 2026-09-29: 17,449 MB
-     * for the reseller against 59,562 MB across its ten customers), so the
-     * pool a reseller sells from is its own usage plus this.
+     * account's own files only (measured 2026-09-29: 17,449 MB for the
+     * reseller against 59,562 MB across its ten customers), so the pool a
+     * reseller sells from is its own usage plus this.
      *
      * Keyed by creator, so it also holds the administrators' customers; only
      * a reseller's name is ever looked up.
