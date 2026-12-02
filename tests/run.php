@@ -1612,9 +1612,26 @@ function nothingWritten(string $what): void
     same([], array_values(array_filter(Wire::$sent, static fn (array $r) => $r['method'] === 'POST')), "{$what}: written");
 }
 
+check('mailbox limits and counts leave out the system mailbox the mail server counts', function () {
+    // A limit of L allows L - 1 once any mailbox exists; 1 still allows one.
+    same(10, Accounts::mailboxLimit('11'));
+    same(1, Accounts::mailboxLimit('2'));
+    same(1, Accounts::mailboxLimit('1'));
+    same(0, Accounts::mailboxLimit('0'));
+    same(null, Accounts::mailboxLimit('unlimited'));
+    same(null, Accounts::mailboxLimit(null));
+    // The count is 0 with no mailboxes and the made count plus one after.
+    same(0, Accounts::mailboxesMade('0'));
+    same(1, Accounts::mailboxesMade('2'));
+    same(7, Accounts::mailboxesMade(8));
+    same(0, Accounts::mailboxesMade('junk'));
+});
+
 check('live usage for an email account: storage in MB, and the counts its plan limits', function () {
-    servers(['custone' => account() + ['quota' => '10240', 'vdomains' => 'unlimited', 'nemails' => '25', 'nemailf' => 'unlimited']]);
-    usageOf(['custone' => ['quota' => '512.5', 'vdomains' => '3', 'nemails' => '7', 'nemailf' => '2']]);
+    // The mail server's figures include the account's own system mailbox: a cap of 25 is
+    // stored as 26, and 7 mailboxes made read 8 (Accounts::mailboxLimit, mailboxesMade).
+    servers(['custone' => account() + ['quota' => '10240', 'vdomains' => 'unlimited', 'nemails' => '26', 'nemailf' => 'unlimited']]);
+    usageOf(['custone' => ['quota' => '512.5', 'vdomains' => '3', 'nemails' => '8', 'nemailf' => '2']]);
 
     $out = assuredmails_AccountStats(SERVICE);
 

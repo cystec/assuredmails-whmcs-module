@@ -290,6 +290,29 @@ final class Accounts
         return is_numeric($value) && (float) $value >= 0 ? (int) round((float) $value) : null;
     }
 
+    /**
+     * How many mailboxes a mail-server limit really lets the customer make.
+     *
+     * DirectAdmin counts the account's own system mailbox against the limit
+     * once any mailbox exists, once per account (measured on astra
+     * 2026-12-02), so a limit of L allows L - 1. A limit of 1 still allows one:
+     * the first mailbox is checked against a count of 0.
+     */
+    public static function mailboxLimit(mixed $value): ?int
+    {
+        $limit = self::limit($value);
+
+        return $limit !== null && $limit >= 2 ? $limit - 1 : $limit;
+    }
+
+    /** The mailboxes made, from the mail server's count, which includes the system mailbox. */
+    public static function mailboxesMade(mixed $count): int
+    {
+        $n = is_numeric($count) ? (int) $count : 0;
+
+        return $n > 0 ? $n - 1 : 0;
+    }
+
     public static function size(int $mb): string
     {
         if ($mb < 1024) {

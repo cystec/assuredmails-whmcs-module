@@ -127,7 +127,7 @@ final class Direct
             $list[(string) $name] = Accounts::describePackage([
                 'name' => (string) $name,
                 'disk_mb' => Accounts::limit($p['quota'] ?? null),
-                'mailboxes' => Accounts::limit($p['nemails'] ?? null),
+                'mailboxes' => Accounts::mailboxLimit($p['nemails'] ?? null),
                 'domains' => Accounts::limit($p['vdomains'] ?? null),
             ]);
         }
@@ -477,7 +477,7 @@ final class Direct
             // A reseller's is the pool: its own mail and its customers'.
             'Storage' => htmlspecialchars(Accounts::size($used).($limit === null ? ' of unlimited' : ' of '.Accounts::size($limit))),
         ] + ($reseller ? ['Customer accounts' => (string) $pool['accounts']] : []) + [
-            'Mailboxes' => (string) (int) ($usage['nemails'] ?? 0),
+            'Mailboxes' => (string) Accounts::mailboxesMade($usage['nemails'] ?? 0),
             'Forwarders' => (string) (int) ($usage['nemailf'] ?? 0),
             'Mail server status' => ($config['suspended'] ?? 'no') === 'yes'
                 ? '<span class="label label-danger">Suspended</span>'
@@ -551,7 +551,7 @@ final class Direct
             return ['stats' => [
                 self::stat('disk_usage', 'Storage', (float) ($usage['quota'] ?? 0), Accounts::limit($account['quota'] ?? null), 'MB'),
                 self::stat('domains', 'Domains', (int) ($usage['vdomains'] ?? 0), Accounts::limit($account['vdomains'] ?? null)),
-                self::stat('mailboxes', 'Mailboxes', (int) ($usage['nemails'] ?? 0), Accounts::limit($account['nemails'] ?? null)),
+                self::stat('mailboxes', 'Mailboxes', Accounts::mailboxesMade($usage['nemails'] ?? 0), Accounts::mailboxLimit($account['nemails'] ?? null)),
                 // Not `forwarders`: the dashboard hides that id, which is
                 // cPanel's, for a row few hosting customers look at.
                 self::stat('mail_forwarders', 'Forwarders', (int) ($usage['nemailf'] ?? 0), Accounts::limit($account['nemailf'] ?? null)),
