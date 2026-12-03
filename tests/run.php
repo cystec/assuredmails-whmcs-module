@@ -221,6 +221,30 @@ check("replaces WHMCS's password when it lacks a capital, a lower-case letter or
     }
 });
 
+check("replaces WHMCS's password when the mail service's rule refuses it", function () {
+    // Twelve characters, a capital, a lower-case letter and a digit, and still common.
+    truthy(Accounts::password(['password' => 'Password1234']) !== 'Password1234', 'kept Password1234');
+    // Or it holds the account or domain name.
+    $named = Accounts::password(['password' => 'Custone-2026-xyz', 'username' => 'custone']);
+    truthy($named !== 'Custone-2026-xyz', 'kept a password holding the account name');
+});
+
+check("the mail service's password rule, the same as dash-api's", function () {
+    same(null, Accounts::passwordProblem('Tq7-mazurka-Lp', ['custone', 'acme.co.in']));
+    same(null, Accounts::passwordProblem('Coin-flip-77Q', ['x', 'acme.co.in']));
+    foreach ([
+        'Ab1!xyz' => 'at least 10',
+        'alllowercase123' => 'three of',
+        'Password123!' => 'too easy',
+        'Admin@12345' => 'too easy',
+        'Custone-2026-xyz' => 'account or domain',
+        'Acme-2026-xyz!' => 'account or domain',
+    ] as $weak => $says) {
+        $problem = (string) Accounts::passwordProblem($weak, ['custone', 'acme.co.in']);
+        truthy(str_contains($problem, $says), "\"{$weak}\" gave \"{$problem}\"");
+    }
+});
+
 check('a made password always has a capital, a lower-case letter, a digit and a symbol', function () {
     // Drawn without a guarantee, about one in fourteen has no digit, which a
     // mail server enforcing difficult passwords refuses.
@@ -850,6 +874,19 @@ check('suspends, unsuspends, and changes the password of the right account', fun
     }
 
     same('custone', Wire::requests('POST', '/CMD_API_USER_PASSWD')[0]['body']['username'] ?? null);
+});
+
+check('a password change the rule refuses is answered before anything is sent', function () {
+    servers(['custone' => account()]);
+    $said = assuredmails_ChangePassword(['password' => 'Password123!'] + SERVICE);
+    truthy(str_contains($said, 'too easy'), "said \"{$said}\"");
+    same([], Wire::requests('POST', '/CMD_API_USER_PASSWD'));
+
+    // A reseller's WHMCS, through the API: refused the same way, nothing sent.
+    servers();
+    $reseller = ['serverhostname' => 'api.invalid', 'serverpassword' => 'hmk_abc123', 'username' => 'custone', 'password' => 'weakpass1'];
+    truthy(str_contains(assuredmails_ChangePassword($reseller), 'at least 10'), 'reseller path not refused');
+    same([], Wire::$sent);
 });
 
 check('one-click sign-in sends nothing at all for a service that is not Active', function () {

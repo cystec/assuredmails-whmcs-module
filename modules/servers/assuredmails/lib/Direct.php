@@ -350,8 +350,9 @@ final class Direct
     {
         $password = (string) ($this->params['password'] ?? '');
 
-        if (strlen($password) < 8) {
-            return 'The new password must be at least 8 characters.';
+        $weak = Accounts::passwordProblem($password, [(string) ($this->params['username'] ?? ''), (string) ($this->params['domain'] ?? '')]);
+        if ($weak !== null) {
+            return $weak;
         }
 
         return $this->act(fn (string $u) => $this->da->write('CMD_API_USER_PASSWD', [

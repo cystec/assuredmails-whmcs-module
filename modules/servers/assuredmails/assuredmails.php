@@ -304,8 +304,11 @@ function assuredmails_ChangePassword(array $params): string
 
     $password = (string) ($params['password'] ?? '');
 
-    if (strlen($password) < 8) {
-        return 'The new password must be at least 8 characters.';
+    // The email service's rule, said here before the API is asked, which
+    // would refuse the same password in its own words.
+    $weak = Accounts::passwordProblem($password, [(string) ($params['username'] ?? ''), (string) ($params['domain'] ?? '')]);
+    if ($weak !== null) {
+        return $weak;
     }
 
     return assuredmails_act($params, fn (Client $c, string $u) => $c->patch('/reseller/users/'.rawurlencode($u), ['password' => $password]));

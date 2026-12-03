@@ -140,6 +140,9 @@ final class Accounts
             && preg_match('/[a-z]/', $given) === 1
             && preg_match('/[A-Z]/', $given) === 1
             && preg_match('/[0-9]/', $given) === 1
+            // And it meets the mail service's rule: "Password1234" has all of
+            // the above and is still the first thing anyone tries.
+            && self::passwordProblem($given, [(string) ($params['username'] ?? ''), (string) ($params['domain'] ?? '')]) === null
         ) {
             return $given;
         }
@@ -312,6 +315,75 @@ final class Accounts
 
         return $n > 0 ? $n - 1 : 0;
     }
+
+    /**
+     * What is wrong with a password under the email service's rule, or null.
+     *
+     * The same rule as dash-api's MailPassword, which the panel and the reseller
+     * API apply: at least 10 characters, three of the four kinds (lowercase,
+     * capitals, numbers, symbols), not a common password or a common word
+     * dressed up with digits and symbols, and not containing the account or
+     * domain name. dash-api also refuses a password known from a breach; a
+     * password set here directly on the mail server is not checked for that.
+     *
+     * @param  list<string>  $names
+     */
+    public static function passwordProblem(string $password, array $names = []): ?string
+    {
+        if (mb_strlen($password) < 10) {
+            return 'The new password must be at least 10 characters.';
+        }
+
+        $kinds = (int) (preg_match('/[a-z]/', $password) === 1)
+            + (int) (preg_match('/[A-Z]/', $password) === 1)
+            + (int) (preg_match('/[0-9]/', $password) === 1)
+            + (int) (preg_match('/[^A-Za-z0-9]/', $password) === 1);
+
+        if ($kinds < 3) {
+            return 'The new password must use at least three of: lowercase letters, capital letters, numbers, symbols.';
+        }
+
+        $lower = mb_strtolower($password);
+        $letters = (string) preg_replace('/[^a-z]/', '', $lower);
+
+        if (in_array($lower, self::COMMON_PASSWORDS, true) || in_array($letters, self::COMMON_WORDS, true)) {
+            return 'The new password is too easy to guess. Choose something less predictable.';
+        }
+
+        foreach ($names as $name) {
+            $name = mb_strtolower(trim($name));
+            $words = $name === '' ? [] : [$name];
+
+            if (str_contains($name, '.')) {
+                $words[] = explode('.', ltrim($name, '@'))[0];
+            }
+
+            foreach ($words as $word) {
+                if (mb_strlen($word) >= 3 && str_contains($lower, $word)) {
+                    return 'The new password must not contain the account or domain name.';
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /** Whole passwords people choose most, lower-cased. Kept equal to dash-api's MailPassword. */
+    private const COMMON_PASSWORDS = [
+        '1234567890', '12345678910', '0123456789', '1q2w3e4r5t', 'qwertyuiop', 'qwerty1234',
+        'asdfghjkl1', 'zxcvbnm123', 'password12', 'password123', 'password@123', 'password#123',
+        'p@ssw0rd123', 'p@ssword123', 'admin@1234', 'admin@12345', 'welcome@123', 'welcome@1234',
+        'india@1234', 'india@12345', 'abcd@12345', 'abc@123456', 'test@12345', 'qwerty@123',
+    ];
+
+    /** Words that, with digits and symbols around them, make the commonest passwords. Kept equal to dash-api's. */
+    private const COMMON_WORDS = [
+        'password', 'passw', 'pass', 'passwd', 'pwd', 'welcome', 'qwerty', 'qwertyuiop', 'asdf', 'asdfgh',
+        'asdfghjkl', 'zxcvbnm', 'admin', 'administrator', 'root', 'letmein', 'iloveyou', 'monkey',
+        'dragon', 'master', 'sunshine', 'princess', 'football', 'baseball', 'cricket', 'changeme',
+        'trustno', 'login', 'abc', 'abcd', 'abcdef', 'abcdefg', 'secret', 'test', 'testing', 'demo',
+        'india', 'user', 'guest', 'default', 'hello', 'email', 'mail', 'qwe', 'qwer', 'q', 'a', 'p',
+    ];
 
     public static function size(int $mb): string
     {
