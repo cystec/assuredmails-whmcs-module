@@ -45,8 +45,8 @@ curl https://api.hostmycode.com/email-hosting/reseller/packages \
   -H "Accept: application/json"
 ```
 
-Your packages come back as JSON. If you see `401`, the key is wrong or has
-been deleted.
+Your packages come back as JSON. If you see `401`, the key is wrong, has been
+deleted or no longer works.
 
 ## Which request for which event
 
@@ -407,7 +407,7 @@ staff; `code` is for your program.
 
 | status | `code` | What to do |
 |---|---|---|
-| 401 | `UNAUTHORIZED` | The key is missing, wrong or deleted. Check the `X-API-Key` header. |
+| 401 | `UNAUTHORIZED` | The key is missing, wrong, deleted or no longer works. Check the `X-API-Key` header. If it is right, create a new key in the panel, or contact support if you can't sign in. Trying again does not help. |
 | 403 | `FORBIDDEN` | Not allowed through the API, such as deleting a package. Do it in the panel. |
 | 404 | `NOT_FOUND` | You have no customer with that username, or the path is wrong. |
 | 409 | `CONFLICT` | The username is taken or reserved: try another. For one-click sign-in or a customer's domains, the key is too old: create a new key. |
