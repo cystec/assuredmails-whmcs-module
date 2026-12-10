@@ -96,10 +96,15 @@ GET /packages
 | `emails_per_hour` | How many emails **each mailbox** can send in an hour, at most 200. Every mailbox has its own count; it is not shared between them |
 | `catch_all` | Whether customers may collect mail sent to addresses they have not created |
 
-The hourly count runs down steadily rather than starting again each hour. At
-100, a mailbox can send 100 emails at once and then one more every 36 seconds;
-emails over that are refused, not kept to go later. One email to several people
-counts once. Daily sending limits apply as well.
+`emails_per_hour` is a running count, not a fresh start each hour:
+
+- At 100, a mailbox can send 100 emails at once and then one more every 36
+  seconds. One email to several people counts once.
+- Emails over that are refused, not kept to go later.
+- Refused emails still count as tries. A mailbox that tries more than 200 times
+  an hour sends nothing until it slows down, so spread a large batch out instead
+  of sending it all and retrying.
+- Daily sending limits apply as well.
 
 Packages are made and changed in the panel under **Reseller → Packages**, not
 through the API.
@@ -146,8 +151,8 @@ Answer, `201`:
 #### A customer with storage of its own
 
 Once `quota_mb` is set, the customer's package shows as `custom`. Later changes
-to the package's storage, mailboxes, forwarders and domains no longer reach
-this customer. To apply them, send `package` and `quota_mb` together in a
+to the package's storage, mailboxes, forwarders, domains and catch-all no longer
+reach this customer. To apply them, send `package` and `quota_mb` together in a
 `PATCH`. `package` alone puts the package's own storage back.
 
 ### Suspend and restore
@@ -281,7 +286,8 @@ customer's DNS, so nobody has to copy records by hand.
   it as two quoted strings in the same record.
 - **A domain must have only one SPF record.** If it already has one, do not
   publish a second: put the `include:` part of our value into it, right after
-  `v=spf1`. Anything after the record's `all` is ignored.
+  `v=spf1`, unless it is already there. Anything after the record's `all` is
+  ignored.
 - If the domain already has a DMARC record, keep that one and leave ours out.
   With two, neither is used.
 - `data` is empty until the customer adds a domain in their panel. Nothing

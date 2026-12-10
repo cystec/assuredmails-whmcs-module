@@ -115,9 +115,9 @@ carried on, unbilled. If the account really is already gone, mark the service
 **A storage override makes the mail server report the package as `custom`.**
 The account keeps working; but Server Sync matches accounts to products by
 package, so accounts with an override show up as unmatched there and need
-assigning by hand. Later changes to the package's storage, mailboxes, forwarders
-and domains do not reach these accounts until you run *Change Package* on the
-service, which applies the override again.
+assigning by hand. Later changes to the package's storage, mailboxes, forwarders,
+domains and catch-all do not reach these accounts until you run *Change Package*
+on the service, which applies the override again.
 
 **Storage figures can trail a change by a few minutes.** The mail server
 refreshes its usage summary on its own schedule. Usage Update runs daily, so it
