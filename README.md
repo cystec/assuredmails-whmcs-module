@@ -129,31 +129,66 @@ verification off.
 
 ## Other billing systems: the API
 
-The module is a client of the AssuredMails reseller API, which any billing
-system can call directly. Send your API key in an `X-API-Key` header; answers
-are JSON.
+Not on WHMCS? Any billing system can sell AssuredMails by calling the same API
+this module uses. **[The full API guide](docs/API.md)** has every request with
+examples, the errors and what to do about them, and a ready PHP function.
 
-Base address: `https://api.hostmycode.com/email-hosting/reseller`
+**The basics**
 
-| method | path | does |
-|---|---|---|
-| GET | `/users` | Your customers, with storage used (`data`), and your plan (`meta.plan`) |
-| GET | `/users/{username}` | One customer |
-| POST | `/users` | Create a customer: `username`, `password` (8+ characters), `package`; `email` and `quota_mb` optional. A blank `email` uses your own contact address. |
-| PATCH | `/users/{username}` | Change `package`, `quota_mb` or `password` |
-| POST | `/users/{username}/suspend` | Suspend; mail is kept |
-| POST | `/users/{username}/unsuspend` | Restore sign-in |
-| DELETE | `/users/{username}` | Delete the account and all its mail; send `confirm` set to the username |
-| POST | `/users/{username}/sso` | A single-use sign-in link for the customer, valid for one minute (`url`) |
-| GET | `/packages` | Your packages |
+- Address: `https://api.hostmycode.com/email-hosting/reseller`, plus a path such
+  as `/packages`. The address on its own is not a page, so a browser shows
+  "The route … could not be found" for it.
+- Send your API key (panel → **Reseller → API keys**) in an `X-API-Key` header.
+  Keep it on your server.
+- Requests and answers are JSON.
 
-Packages are created and changed in the panel, not through a key.
+**List your packages**
 
-A refusal carries a `message` worth showing and a `code`:
+```sh
+curl https://api.hostmycode.com/email-hosting/reseller/packages \
+  -H "X-API-Key: hmk_your_key" \
+  -H "Accept: application/json"
+```
 
-- **409** `CONFLICT`: the username is taken or reserved. Try another.
-- **422** `VALIDATION_ERROR`: a field needs changing; `errors` names it.
-- **429**: too many requests. Wait a moment and try again.
+**Create a customer when an order is paid**
+
+```sh
+curl -X POST https://api.hostmycode.com/email-hosting/reseller/users \
+  -H "X-API-Key: hmk_your_key" \
+  -H "Accept: application/json" \
+  -H "Content-Type: application/json" \
+  -d '{"username":"orchid4x","password":"Tq7-mazurka-Lp","package":"Business-50GB","email":"owner@orchid.example"}'
+```
+
+Answer (`201`): `{"message":"Account created.","username":"orchid4x"}`
+
+**Open the customer's panel from your client area**
+
+```sh
+curl -X POST https://api.hostmycode.com/email-hosting/reseller/users/orchid4x/sso \
+  -H "X-API-Key: hmk_your_key" \
+  -H "Accept: application/json"
+```
+
+Answer (`201`): `{"url":"https://admin.assuredmails.com/sso?code=…","expires_in":60}`.
+Send the customer to `url` straight away: it works once, for 60 seconds.
+
+**All requests**
+
+| event | request |
+|---|---|
+| Plans to offer | `GET /packages` |
+| Order paid | `POST /users`: `username`, `password`, `package`; `email` and `quota_mb` optional |
+| Overdue / paid again | `POST /users/{username}/suspend` / `/unsuspend`; mail is kept |
+| Upgrade, downgrade, new password | `PATCH /users/{username}`: `package`, `quota_mb` or `password` |
+| Open the email panel | `POST /users/{username}/sso` |
+| Usage report | `GET /users`, or `GET /users/{username}` for one |
+| Cancelled | `DELETE /users/{username}` with `{"confirm":"<username>"}`; deletes all mail |
+
+Usernames are 4 to 8 lowercase letters or numbers, starting with a letter.
+Passwords need at least 10 characters and three of: lowercase, capitals,
+numbers, symbols. Packages are created and changed in the panel, not through a
+key.
 
 ## The module's other mode
 
