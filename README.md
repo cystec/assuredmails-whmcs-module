@@ -115,7 +115,9 @@ carried on, unbilled. If the account really is already gone, mark the service
 **A storage override makes the mail server report the package as `custom`.**
 The account keeps working; but Server Sync matches accounts to products by
 package, so accounts with an override show up as unmatched there and need
-assigning by hand.
+assigning by hand. Later changes to the package's storage, mailboxes, forwarders
+and domains do not reach these accounts until you run *Change Package* on the
+service, which applies the override again.
 
 **Storage figures can trail a change by a few minutes.** The mail server
 refreshes its usage summary on its own schedule. Usage Update runs daily, so it
@@ -182,7 +184,8 @@ Send the customer to `url` straight away: it works once, for 60 seconds.
 | Overdue / paid again | `POST /users/{username}/suspend` / `/unsuspend`; mail is kept |
 | Upgrade, downgrade, new password | `PATCH /users/{username}`: `package`, `quota_mb` or `password` |
 | Open the email panel | `POST /users/{username}/sso` |
-| Usage report | `GET /users`, or `GET /users/{username}` for one |
+| DNS records to publish | `GET /users/{username}/domains`: MX, SPF, DKIM and DMARC for each domain |
+| Usage report | `GET /users`, with `?include=mailboxes` to count mailboxes; `GET /users/{username}` for one |
 | Cancelled | `DELETE /users/{username}` with `{"confirm":"<username>"}`; deletes all mail |
 
 Usernames are 4 to 8 lowercase letters or numbers, starting with a letter.

@@ -59,7 +59,8 @@ been deleted.
 | Upgrade or downgrade | `PATCH /users/{username}` with the new `package` |
 | Cancelled: remove the account | `DELETE /users/{username}` (deletes all mail) |
 | "Open my email" button | `POST /users/{username}/sso`, then send the customer to the `url` |
-| Daily storage figures | `GET /users` |
+| Publish a customer's DNS records for them | `GET /users/{username}/domains` |
+| Daily usage figures | `GET /users`, or `GET /users?include=mailboxes` to count mailboxes too |
 
 Keep the username you created each customer with: every later request uses it.
 
@@ -80,6 +81,7 @@ GET /packages
             "mailboxes": null,
             "forwarders": null,
             "domains": 5,
+            "emails_per_hour": 100,
             "catch_all": true
         }
     ]
@@ -91,7 +93,13 @@ GET /packages
 | `name` | Use this exact name when you create a customer |
 | `disk_mb` | Storage in MB; `null` is unlimited |
 | `mailboxes`, `forwarders`, `domains` | How many the customer can create; `null` is unlimited |
+| `emails_per_hour` | How many emails **each mailbox** can send in an hour, at most 200. Every mailbox has its own count; it is not shared between them |
 | `catch_all` | Whether customers may collect mail sent to addresses they have not created |
+
+The hourly count runs down steadily rather than starting again each hour. At
+100, a mailbox can send 100 emails at once and then one more every 36 seconds;
+emails over that are refused, not kept to go later. One email to several people
+counts once. Daily sending limits apply as well.
 
 Packages are made and changed in the panel under **Reseller → Packages**, not
 through the API.
@@ -116,7 +124,7 @@ curl -X POST https://api.hostmycode.com/email-hosting/reseller/users \
 | `password` | required | The customer's panel password. See [passwords](#passwords). |
 | `package` | required | A `name` from `GET /packages` |
 | `email` | optional | Where the mail server sends its own notices about the account. Left out, they go to you. |
-| `quota_mb` | optional | Storage in MB, instead of the package's own. The package then shows as `custom`. |
+| `quota_mb` | optional | Storage in MB, instead of the package's own. See [storage of its own](#a-customer-with-storage-of-its-own). |
 
 Answer, `201`:
 
@@ -134,6 +142,13 @@ Answer, `201`:
 - **Allow at least 60 seconds** for the answer. If your request times out, do
   not simply send it again: the account may have been made. Ask
   `GET /users/{username}` first.
+
+#### A customer with storage of its own
+
+Once `quota_mb` is set, the customer's package shows as `custom`. Later changes
+to the package's storage, mailboxes, forwarders and domains no longer reach
+this customer. To apply them, send `package` and `quota_mb` together in a
+`PATCH`. `package` alone puts the package's own storage back.
 
 ### Suspend and restore
 
@@ -224,6 +239,60 @@ GET /users/{username}
 `mailboxes` and `forwarders` are how many the customer has made. `created_at`
 is the date as the mail server writes it.
 
+### Get a customer's domains and DNS records
+
+```
+GET /users/{username}/domains
+```
+
+Every domain the customer has added, with the DNS records to publish for each:
+the same ones their panel shows. Use it when your system manages the
+customer's DNS, so nobody has to copy records by hand.
+
+```json
+{
+    "data": [
+        {
+            "domain": "orchid.example",
+            "dns": {
+                "mx": [
+                    {"type": "MX", "name": "@", "priority": 10, "value": "server1.assuredmails.com"},
+                    {"type": "MX", "name": "@", "priority": 20, "value": "server1-relay.assuredmails.com"}
+                ],
+                "spf": {"type": "TXT", "name": "@", "value": "v=spf1 include:assuredmails.com ~all"},
+                "dmarc": {"type": "TXT", "name": "_dmarc", "value": "v=DMARC1; p=none; sp=none; aspf=r; adkim=r"},
+                "dkim": {"type": "TXT", "name": "x._domainkey", "value": "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG…"}
+            }
+        }
+    ]
+}
+```
+
+- **Publish the values from the answer**, not the ones shown here. They depend
+  on the mail server your account is on, and every domain has its own DKIM key.
+- `name` is relative to the domain: `@` is the domain itself, and
+  `x._domainkey` is `x._domainkey.orchid.example`. An MX `value` is a complete
+  host name; if your DNS system wants a dot at the end, add one.
+- **MX decides where the domain's mail arrives.** If it gets mail somewhere else
+  today, change MX only when the customer's mailboxes are ready, and then
+  replace the old MX records instead of adding ours beside them.
+- **DKIM is about 410 characters long**, and one DNS text string holds at most
+  255. Most DNS services split a long value for you. If yours doesn't, publish
+  it as two quoted strings in the same record.
+- **A domain must have only one SPF record.** If it already has one, do not
+  publish a second: put the `include:` part of our value into it, right after
+  `v=spf1`. Anything after the record's `all` is ignored.
+- If the domain already has a DMARC record, keep that one and leave ours out.
+  With two, neither is used.
+- `data` is empty until the customer adds a domain in their panel. Nothing
+  tells your system when they do, so ask when the customer opens their DNS page
+  with you, or once a day.
+- `dkim` is `null` if the domain's key is not ready yet. Ask again a minute
+  later.
+- On any error, leave the customer's published records as they are and try
+  again later. A `409` here means your API key is too old for this request:
+  create a new one.
+
 ### Get all customers
 
 ```
@@ -257,6 +326,19 @@ Everyone in one answer, so one request a day covers your usage report:
 
 `meta.plan` is your own reseller plan and the storage your own account uses.
 Storage figures can trail a change by a few minutes.
+
+To count mailboxes too, send `GET /users?include=mailboxes`. Each customer then
+also has `mailboxes`, the number they have made:
+
+```json
+{
+    "username": "orchid4x",
+    "mailboxes": 3
+}
+```
+
+Counts can be up to 10 minutes old. `mailboxes` is `null` when a customer's
+count could not be read: keep your last figure and ask again later.
 
 ### Delete a customer
 
@@ -322,7 +404,7 @@ staff; `code` is for your program.
 | 401 | `UNAUTHORIZED` | The key is missing, wrong or deleted. Check the `X-API-Key` header. |
 | 403 | `FORBIDDEN` | Not allowed through the API, such as deleting a package. Do it in the panel. |
 | 404 | `NOT_FOUND` | You have no customer with that username, or the path is wrong. |
-| 409 | `CONFLICT` | The username is taken or reserved: try another. For one-click sign-in, the key is too old to use it: create a new key. |
+| 409 | `CONFLICT` | The username is taken or reserved: try another. For one-click sign-in or a customer's domains, the key is too old: create a new key. |
 | 422 | `VALIDATION_ERROR` | A field is wrong. `errors` names each one; see below. |
 | 424 | `MAIL_SERVER_UNAVAILABLE` | The mail server could not finish. Wait a minute and try again. After a create, check `GET /users/{username}` first. |
 | 429 | `RATE_LIMITED` | Too many requests. Wait a minute. |
@@ -346,6 +428,10 @@ A `422` lists the problem under each field:
 Per reseller account, each minute: **100** reads (`GET`) and **20** changes
 (`POST`, `PATCH`, `DELETE`). Use one `GET /users` for a usage report rather
 than one request per customer.
+
+Allow at least 60 seconds for any answer. Most take a few seconds, but a
+customer with many domains, or counting every customer's mailboxes, takes
+longer.
 
 ## PHP example
 
