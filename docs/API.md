@@ -107,7 +107,8 @@ GET /packages
 - Daily sending limits apply as well.
 
 Packages are made and changed in the panel under **Reseller → Packages**, not
-through the API.
+through the API. A new hourly number applies within a minute to every mailbox on
+the package.
 
 ### Create a customer
 
@@ -152,8 +153,9 @@ Answer, `201`:
 
 Once `quota_mb` is set, the customer's package shows as `custom`. Later changes
 to the package's storage, mailboxes, forwarders, domains and catch-all no longer
-reach this customer. To apply them, send `package` and `quota_mb` together in a
-`PATCH`. `package` alone puts the package's own storage back.
+reach this customer; only emails per hour still does. To apply the others, send
+`package` and `quota_mb` together in a `PATCH`. `package` alone puts the
+package's own storage back.
 
 ### Suspend and restore
 

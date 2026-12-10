@@ -45,7 +45,9 @@ Provided for AssuredMails resellers.
    | Storage Override (MB) | optional; blank uses the package's own storage |
    | Username Prefix | optional, up to 4 letters in front of generated usernames |
 
-Packages are made in the AssuredMails panel under **Reseller → Packages**.
+Packages are made in the AssuredMails panel under **Reseller → Packages**:
+storage, mailboxes, forwarders, domains, and how many emails each mailbox can
+send in an hour.
 
 ### One server per key
 
@@ -117,7 +119,8 @@ The account keeps working; but Server Sync matches accounts to products by
 package, so accounts with an override show up as unmatched there and need
 assigning by hand. Later changes to the package's storage, mailboxes, forwarders,
 domains and catch-all do not reach these accounts until you run *Change Package*
-on the service, which applies the override again.
+on the service, which applies the override again. Emails per hour always follows
+the package.
 
 **Storage figures can trail a change by a few minutes.** The mail server
 refreshes its usage summary on its own schedule. Usage Update runs daily, so it
